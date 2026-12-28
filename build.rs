@@ -13,10 +13,22 @@ fn main() {
         return;
     }
 
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let is_release = env::var("PROFILE").as_deref() == Ok("release");
+
     // The program runs elevated from a user-writable folder, so its imported DLLs are
-    // resolved from System32 only, never from the folder next to the exe.
-    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    // resolved from System32 only, never from the folder next to the exe. /DEPENDENTLOADFLAG
+    // is an MSVC link.exe feature with no GNU-ld equivalent, so a release build for any other
+    // Windows target_env (e.g. x86_64-pc-windows-gnu) has no DLL search-order hardening and
+    // must not be distributed. Refuse it unless explicitly overridden for local testing.
+    if target_env == "msvc" {
         println!("cargo:rustc-link-arg-bin=nte-history-clicker=/DEPENDENTLOADFLAG:0x800");
+    } else if is_release && env::var_os("NTE_ALLOW_UNHARDENED_RELEASE").is_none() {
+        panic!(
+            "Release build for target_env={target_env:?} has no DLL search-order hardening \
+             (/DEPENDENTLOADFLAG is MSVC-only) and must not be distributed. Set \
+             NTE_ALLOW_UNHARDENED_RELEASE=1 to build it anyway for local testing only."
+        );
     }
 
     let out_dir = match env::var_os("OUT_DIR") {
@@ -27,8 +39,6 @@ fn main() {
         Some(dir) => PathBuf::from(dir),
         None => return,
     };
-
-    let is_release = env::var("PROFILE").as_deref() == Ok("release");
     let rc_name = if is_release { "app.rc" } else { "app_test.rc" };
     let rc_file = manifest_dir.join("assets").join(rc_name);
     let res_file = out_dir.join("app.res");
@@ -51,7 +61,6 @@ fn main() {
                     .arg(&res_file);
             }
         }
-        let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
         match cmd.status() {
             Ok(status) if status.success() && res_file.exists() => {
                 if target_env == "msvc" && is_release {

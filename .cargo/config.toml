@@ -1,4 +1,5 @@
-# The program runs elevated from a user-writable folder: link the Visual C++ runtime
-# statically so there is no VCRUNTIME140.dll to plant next to the exe.
-[target.'cfg(all(windows, target_env = "msvc"))']
+# The program runs elevated from a user-writable folder: link the C/C++ runtime
+# statically so there is no VCRUNTIME140.dll / MinGW runtime DLL to plant next to the exe.
+# Applies to both the MSVC and GNU Windows targets.
+[target.'cfg(windows)']
 rustflags = ["-C", "target-feature=+crt-static"]
