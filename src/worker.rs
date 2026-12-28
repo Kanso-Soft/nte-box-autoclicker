@@ -1,6 +1,6 @@
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -33,6 +33,16 @@ struct SharedSignal {
     cond: Condvar,
 }
 
+impl SharedSignal {
+    /// Sets the flag under the same mutex the sleeper holds while checking it, so the wakeup
+    /// cannot fall between that check and `wait_timeout`.
+    fn request_stop(&self) {
+        let _guard = self.mutex.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop.store(true, Ordering::Release);
+        self.cond.notify_all();
+    }
+}
+
 pub struct ClickWorker {
     signal: Arc<SharedSignal>,
     handle: Option<JoinHandle<()>>,
@@ -57,8 +67,7 @@ impl ClickWorker {
     }
 
     pub fn stop(mut self) {
-        self.signal.stop.store(true, Ordering::Release);
-        self.signal.cond.notify_all();
+        self.signal.request_stop();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -67,8 +76,7 @@ impl ClickWorker {
 
 impl Drop for ClickWorker {
     fn drop(&mut self) {
-        self.signal.stop.store(true, Ordering::Release);
-        self.signal.cond.notify_all();
+        self.signal.request_stop();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -145,6 +153,9 @@ fn sleep_until_interruptible(deadline: Instant, signal: &SharedSignal) -> bool {
         if remaining > Duration::from_millis(4) {
             let sleep_chunk = remaining - Duration::from_millis(2);
             if let Ok(guard) = signal.mutex.lock() {
+                if signal.stop.load(Ordering::Acquire) {
+                    return false;
+                }
                 let _ = signal.cond.wait_timeout(guard, sleep_chunk);
             }
         } else {
@@ -205,4 +216,43 @@ fn emit_click(plan: RunPlan, signal: &SharedSignal) -> bool {
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_is_not_lost_while_worker_goes_to_sleep() {
+        for round in 0..3000_u32 {
+            let worker_signal = Arc::new(SharedSignal {
+                stop: AtomicBool::new(false),
+                mutex: Mutex::new(()),
+                cond: Condvar::new(),
+            });
+            let sleeper = Arc::clone(&worker_signal);
+            let ready = Arc::new(AtomicBool::new(false));
+            let started = Arc::clone(&ready);
+            let handle = thread::spawn(move || {
+                started.store(true, Ordering::Release);
+                sleep_until_interruptible(Instant::now() + Duration::from_secs(3), &sleeper);
+            });
+            while !ready.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            for _ in 0..(round % 400) {
+                std::hint::spin_loop();
+            }
+            let worker = ClickWorker {
+                signal: worker_signal,
+                handle: Some(handle),
+            };
+            let stopping = Instant::now();
+            worker.stop();
+            assert!(
+                stopping.elapsed() < Duration::from_secs(1),
+                "stop hung on round {round}"
+            );
+        }
+    }
 }
