@@ -13,6 +13,12 @@ fn main() {
         return;
     }
 
+    // The program runs elevated from a user-writable folder, so its imported DLLs are
+    // resolved from System32 only, never from the folder next to the exe.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=nte-history-clicker=/DEPENDENTLOADFLAG:0x800");
+    }
+
     let out_dir = match env::var_os("OUT_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => return,
